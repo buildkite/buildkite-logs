@@ -205,6 +205,14 @@ func (a *orgJobReaderAPI) JobLogExists(ctx context.Context, _, _, _, _ string) (
 	return a.base.JobLogExists(ctx, a.location.Org, a.location.Pipeline, a.location.Build, a.location.Job)
 }
 
+func (a *orgJobReaderAPI) JobLogInfo(ctx context.Context, org, pipeline, build, job string) (bool, int64, error) {
+	if info, ok := a.base.(JobLogInfoProvider); ok {
+		return info.JobLogInfo(ctx, a.location.Org, a.location.Pipeline, a.location.Build, a.location.Job)
+	}
+	exists, err := a.JobLogExists(ctx, org, pipeline, build, job)
+	return exists, -1, err
+}
+
 func (a *orgJobReaderAPI) GetJobStatus(ctx context.Context, _, _, _, _ string) (*JobStatus, error) {
 	job, err := a.base.GetJobByOrg(ctx, a.location.Org, a.location.Job)
 	if err != nil {

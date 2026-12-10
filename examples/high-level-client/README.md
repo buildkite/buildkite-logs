@@ -108,6 +108,11 @@ This is an intentional source-breaking interface change during `0.x`
 development. The official implementation depends on
 `github.com/buildkite/go-buildkite/v5` v5.6.0 or later for `JobLogExists`.
 
+Custom APIs can also implement the optional `JobLogInfoProvider` interface.
+Its `JobLogInfo` method makes the same access check and also returns the log
+size, or `-1` when unknown, so the client can reject a log over its maximum
+size with `ErrLogTooLarge` before downloading it.
+
 ### `DownloadAndCache(ctx, org, pipeline, build, job, ttl, forceRefresh)`
 
 Downloads and caches logs, returns the local file path.

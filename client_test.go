@@ -1055,6 +1055,77 @@ func TestClient_NewReader_LogWithinLimit(t *testing.T) {
 	defer reader.Close()
 }
 
+// sizedLogAPI reports a log size from its access check, like a HEAD request
+// that returns Content-Length. A size of -1 means the size is unknown.
+type sizedLogAPI struct {
+	*mockBuildkiteAPI
+	size int64
+}
+
+func (a *sizedLogAPI) JobLogInfo(ctx context.Context, org, pipeline, build, job string) (bool, int64, error) {
+	exists, err := a.JobLogExists(ctx, org, pipeline, build, job)
+	return exists, a.size, err
+}
+
+func TestClient_NewReader_ReportedSizeOverLimit_SkipsDownload(t *testing.T) {
+	mock := newTerminalMock()
+	api := &sizedLogAPI{mockBuildkiteAPI: mock, size: 1025}
+	client := newTestClient(t, api, WithMaxLogBytes(1024))
+
+	var downloads []*LogDownloadResult
+	client.Hooks().AddAfterLogDownload(func(ctx context.Context, r *LogDownloadResult) {
+		downloads = append(downloads, r)
+	})
+
+	_, err := client.NewReader(t.Context(), "org", "pipeline", "123", "job-1", time.Minute, false)
+	if !errors.Is(err, ErrLogTooLarge) {
+		t.Fatalf("NewReader error = %v, want ErrLogTooLarge", err)
+	}
+	if logCalls, statusCalls := mock.calls(); logCalls != 0 || statusCalls != 0 {
+		t.Fatalf("GetJobLog calls = %d, GetJobStatus calls = %d, want 0 and 0", logCalls, statusCalls)
+	}
+	if len(downloads) != 1 {
+		t.Fatalf("log download hook calls = %d, want 1", len(downloads))
+	}
+	if got := downloads[0]; got.Success || !errors.Is(got.Err, ErrLogTooLarge) || got.LogSize != 1025 {
+		t.Fatalf("log download hook = success %v, error %v, size %d; want failure with ErrLogTooLarge and size 1025",
+			got.Success, got.Err, got.LogSize)
+	}
+}
+
+func TestClient_NewReader_ReportedSize(t *testing.T) {
+	tests := []struct {
+		name         string
+		logBytes     int
+		reportedSize int64
+		wantErr      error
+	}{
+		{name: "unknown size falls back to streaming limit", logBytes: 1025, reportedSize: -1, wantErr: ErrLogTooLarge},
+		{name: "size at limit", logBytes: 1024, reportedSize: 1024},
+		{name: "size under limit", logBytes: 10, reportedSize: 10},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newTerminalMock()
+			mock.logContent = strings.Repeat("x", tt.logBytes)
+			api := &sizedLogAPI{mockBuildkiteAPI: mock, size: tt.reportedSize}
+			client := newTestClient(t, api, WithMaxLogBytes(1024))
+
+			reader, err := client.NewReader(t.Context(), "org", "pipeline", "123", "job-1", time.Minute, false)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("NewReader error = %v, want %v", err, tt.wantErr)
+			}
+			if reader != nil {
+				_ = reader.Close()
+			}
+			if logCalls, _ := mock.calls(); logCalls != 1 {
+				t.Fatalf("GetJobLog calls = %d, want 1", logCalls)
+			}
+		})
+	}
+}
+
 // mockRetriedJobAPI simulates the Buildkite API behavior when a job has been retried.
 // The original job ID is replaced in the build's jobs array, but the replacement job
 // references it via RetrySource. The log endpoint still works for both job IDs.

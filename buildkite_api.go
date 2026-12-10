@@ -27,6 +27,16 @@ type LogProvider interface {
 	GetJobLog(ctx context.Context, org, pipeline, build, job string) (io.ReadCloser, error)
 }
 
+// JobLogInfoProvider is an optional extension of LogProvider. When a
+// BuildkiteAPI also implements it, the client calls JobLogInfo instead of
+// JobLogExists for its access check and rejects a log whose reported size
+// exceeds the client's limit before downloading it.
+type JobLogInfoProvider interface {
+	// JobLogInfo performs the same access check as JobLogExists and also
+	// returns the log size in bytes, or -1 when the size is unknown.
+	JobLogInfo(ctx context.Context, org, pipeline, build, job string) (exists bool, size int64, err error)
+}
+
 // BuildkiteAPI combines both job status and log providers
 type BuildkiteAPI interface {
 	JobStatusProvider
@@ -101,15 +111,26 @@ func (c *BuildkiteAPIClient) GetJobLog(ctx context.Context, org, pipeline, build
 // JobLogExists checks whether the current API identity can access a job log
 // without downloading its contents.
 func (c *BuildkiteAPIClient) JobLogExists(ctx context.Context, org, pipeline, build, job string) (bool, error) {
+	exists, _, err := c.JobLogInfo(ctx, org, pipeline, build, job)
+	return exists, err
+}
+
+// JobLogInfo checks whether the current API identity can access a job log
+// and returns its size from the Content-Length of the HEAD response, or -1
+// when the response does not report one.
+func (c *BuildkiteAPIClient) JobLogInfo(ctx context.Context, org, pipeline, build, job string) (bool, int64, error) {
 	if c.requireToken && c.apiToken == "" {
-		return false, fmt.Errorf("missing Buildkite API token")
+		return false, -1, fmt.Errorf("missing Buildkite API token")
 	}
 
-	exists, _, err := c.client.Jobs.JobLogExists(ctx, org, pipeline, build, job)
+	exists, resp, err := c.client.Jobs.JobLogExists(ctx, org, pipeline, build, job)
 	if err != nil {
-		return false, fmt.Errorf("failed to check job log: %w", err)
+		return false, -1, fmt.Errorf("failed to check job log: %w", err)
 	}
-	return exists, nil
+	if !exists || resp == nil || resp.Response == nil {
+		return exists, -1, nil
+	}
+	return true, resp.ContentLength, nil
 }
 
 // GetJobStatus gets the current status of a job

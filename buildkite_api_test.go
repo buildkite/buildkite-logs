@@ -226,6 +226,50 @@ func TestJobLogExists(t *testing.T) {
 	}
 }
 
+func TestJobLogInfo_ReportsContentLength(t *testing.T) {
+	tests := []struct {
+		name          string
+		contentLength string
+		want          int64
+	}{
+		{name: "known size", contentLength: "104857601", want: 104857601},
+		{name: "unknown size", want: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodHead {
+					t.Errorf("method = %s, want HEAD", r.Method)
+				}
+				if tt.contentLength != "" {
+					w.Header().Set("Content-Length", tt.contentLength)
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			bkClient, err := buildkite.NewOpts(
+				buildkite.WithBaseURL(server.URL),
+				buildkite.WithTokenAuth("test-token"),
+			)
+			if err != nil {
+				t.Fatalf("NewOpts: %v", err)
+			}
+
+			exists, size, err := NewBuildkiteAPIExistingClient(bkClient).JobLogInfo(
+				t.Context(), "org", "pipeline", "123", "job",
+			)
+			if err != nil {
+				t.Fatalf("JobLogInfo: %v", err)
+			}
+			if !exists || size != tt.want {
+				t.Fatalf("JobLogInfo = %v, %d; want true, %d", exists, size, tt.want)
+			}
+		})
+	}
+}
+
 func TestJobLogExists_NotFound(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()

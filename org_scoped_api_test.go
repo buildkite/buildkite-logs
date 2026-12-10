@@ -3,6 +3,7 @@ package buildkitelogs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -283,4 +284,43 @@ func TestGetJobLogByOrgUsesOrganizationEndpoint(t *testing.T) {
 		t.Fatalf("GetJobLogByOrg: %v", err)
 	}
 	defer reader.Close()
+}
+
+type sizedCustomOrgScopedAPI struct {
+	*customOrgScopedAPI
+	size int64
+}
+
+func (a *sizedCustomOrgScopedAPI) JobLogInfo(ctx context.Context, org, pipeline, build, job string) (bool, int64, error) {
+	return true, a.size, nil
+}
+
+func (a *sizedCustomOrgScopedAPI) GetJobLogByOrg(ctx context.Context, org, jobID string) (io.ReadCloser, error) {
+	return nil, errors.New("GetJobLogByOrg called for an oversized log")
+}
+
+func TestNewReaderByJobIDRejectsReportedSizeOverLimit(t *testing.T) {
+	const (
+		org   = "buildkite"
+		jobID = "0190046e-e199-453b-a302-a21a4d649d31"
+	)
+
+	api := &sizedCustomOrgScopedAPI{
+		customOrgScopedAPI: &customOrgScopedAPI{
+			location: JobLocation{Org: org, Pipeline: "starter-pipeline", Build: "76", Job: jobID},
+			job:      buildkite.Job{ID: jobID, State: "passed"},
+		},
+		size: 2048,
+	}
+
+	client, err := NewClientWithAPI(context.Background(), api, "file://"+t.TempDir(), WithMaxLogBytes(1024))
+	if err != nil {
+		t.Fatalf("NewClientWithAPI: %v", err)
+	}
+	defer client.Close()
+
+	_, err = client.NewReaderByJobID(context.Background(), org, jobID, 0, false)
+	if !errors.Is(err, ErrLogTooLarge) {
+		t.Fatalf("NewReaderByJobID error = %v, want ErrLogTooLarge", err)
+	}
 }

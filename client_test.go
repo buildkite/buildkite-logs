@@ -1055,16 +1055,15 @@ func TestClient_NewReader_LogWithinLimit(t *testing.T) {
 	defer reader.Close()
 }
 
-// sizedLogAPI reports a log size from its access check, like a HEAD request
-// that returns Content-Length. A size of -1 means the size is unknown.
+// sizedLogAPI reports a log size, like a HEAD request that returns
+// Content-Length. A size of -1 means the size is unknown.
 type sizedLogAPI struct {
 	*mockBuildkiteAPI
 	size int64
 }
 
-func (a *sizedLogAPI) JobLogInfo(ctx context.Context, org, pipeline, build, job string) (bool, int64, error) {
-	exists, err := a.JobLogExists(ctx, org, pipeline, build, job)
-	return exists, a.size, err
+func (a *sizedLogAPI) JobLogSize(ctx context.Context, org, pipeline, build, job string) (int64, error) {
+	return a.size, nil
 }
 
 func TestClient_NewReader_ReportedSizeOverLimit_SkipsDownload(t *testing.T) {

@@ -262,8 +262,7 @@ func (c *Client) downloadAndCacheWithBlobStorage(ctx context.Context, api Buildk
 	}
 
 	// Authorize every caller before it can use or join shared cache work.
-	reportedLogSize, err := validateJobLogAccess(ctx, api, org, pipeline, build, job)
-	if err != nil {
+	if err := validateJobLogAccess(ctx, api, org, pipeline, build, job); err != nil {
 		return "", fmt.Errorf("failed to validate job log access: %w", err)
 	}
 
@@ -310,7 +309,7 @@ func (c *Client) downloadAndCacheWithBlobStorage(ctx context.Context, api Buildk
 				}
 			}
 		}
-		return nil, c.refreshBlobCache(refreshCtx, api, org, pipeline, build, job, ttl, blobKey, jobStatus, reportedLogSize)
+		return nil, c.refreshBlobCache(refreshCtx, api, org, pipeline, build, job, ttl, blobKey, jobStatus)
 	})
 
 	select {
@@ -346,24 +345,15 @@ func (c *Client) checkCachedJobLog(ctx context.Context, api BuildkiteAPI, org, p
 	return status, !status.IsTerminal, nil
 }
 
-// validateJobLogAccess checks that the current API identity can access the
-// job log. It returns the log size reported by the API, or -1 when unknown.
-func validateJobLogAccess(ctx context.Context, api BuildkiteAPI, org, pipeline, build, job string) (int64, error) {
-	var exists bool
-	size := int64(-1)
-	var err error
-	if info, ok := api.(JobLogInfoProvider); ok {
-		exists, size, err = info.JobLogInfo(ctx, org, pipeline, build, job)
-	} else {
-		exists, err = api.JobLogExists(ctx, org, pipeline, build, job)
-	}
+func validateJobLogAccess(ctx context.Context, api BuildkiteAPI, org, pipeline, build, job string) error {
+	exists, err := api.JobLogExists(ctx, org, pipeline, build, job)
 	if err != nil {
-		return -1, err
+		return err
 	}
 	if !exists {
-		return -1, ErrJobLogUnavailable
+		return ErrJobLogUnavailable
 	}
-	return size, nil
+	return nil
 }
 
 func (c *Client) getJobStatus(ctx context.Context, api BuildkiteAPI, org, pipeline, build, job string) (*JobStatus, error) {
@@ -377,13 +367,8 @@ func (c *Client) getJobStatus(ctx context.Context, api BuildkiteAPI, org, pipeli
 	return jobStatus, err
 }
 
-// refreshBlobCache downloads, parses, and stores the job log. reportedLogSize is
-// the size from the access check, or -1 when unknown; a known size over the
-// limit fails before the download starts.
-func (c *Client) refreshBlobCache(ctx context.Context, api BuildkiteAPI, org, pipeline, build, job string, ttl time.Duration, blobKey string, jobStatus *JobStatus, reportedLogSize int64) error {
-	if c.maxLogBytes > 0 && reportedLogSize > c.maxLogBytes {
-		err := fmt.Errorf("%w: %d bytes exceeds limit of %d bytes", ErrLogTooLarge, reportedLogSize, c.maxLogBytes)
-		c.fireLogDownloadHook(ctx, org, pipeline, build, job, 0, reportedLogSize, err)
+func (c *Client) refreshBlobCache(ctx context.Context, api BuildkiteAPI, org, pipeline, build, job string, ttl time.Duration, blobKey string, jobStatus *JobStatus) error {
+	if err := c.checkReportedLogSize(ctx, api, org, pipeline, build, job); err != nil {
 		return err
 	}
 
@@ -503,6 +488,28 @@ func (c *Client) refreshBlobCache(ctx context.Context, api BuildkiteAPI, org, pi
 		return fmt.Errorf("failed to write to blob storage: %w", err)
 	}
 
+	return nil
+}
+
+// checkReportedLogSize rejects a log over the limit before it is downloaded
+// when the API reports its size. An unknown size is left to the streaming limit.
+func (c *Client) checkReportedLogSize(ctx context.Context, api BuildkiteAPI, org, pipeline, build, job string) error {
+	sizer, ok := api.(JobLogSizeProvider)
+	if !ok || c.maxLogBytes <= 0 {
+		return nil
+	}
+
+	start := time.Now()
+	size, err := sizer.JobLogSize(ctx, org, pipeline, build, job)
+	if err != nil {
+		c.fireLogDownloadHook(ctx, org, pipeline, build, job, time.Since(start), 0, err)
+		return fmt.Errorf("failed to get job log size: %w", err)
+	}
+	if size > c.maxLogBytes {
+		err := fmt.Errorf("%w: %d bytes exceeds limit of %d bytes", ErrLogTooLarge, size, c.maxLogBytes)
+		c.fireLogDownloadHook(ctx, org, pipeline, build, job, time.Since(start), size, err)
+		return err
+	}
 	return nil
 }
 

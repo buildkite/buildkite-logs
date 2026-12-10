@@ -3,10 +3,13 @@ package buildkitelogs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/buildkite/go-buildkite/v5"
 )
@@ -226,7 +229,7 @@ func TestJobLogExists(t *testing.T) {
 	}
 }
 
-func TestJobLogInfo_ReportsContentLength(t *testing.T) {
+func TestJobLogSize_ReportsContentLength(t *testing.T) {
 	tests := []struct {
 		name          string
 		contentLength string
@@ -257,16 +260,59 @@ func TestJobLogInfo_ReportsContentLength(t *testing.T) {
 				t.Fatalf("NewOpts: %v", err)
 			}
 
-			exists, size, err := NewBuildkiteAPIExistingClient(bkClient).JobLogInfo(
+			size, err := NewBuildkiteAPIExistingClient(bkClient).JobLogSize(
 				t.Context(), "org", "pipeline", "123", "job",
 			)
 			if err != nil {
-				t.Fatalf("JobLogInfo: %v", err)
+				t.Fatalf("JobLogSize: %v", err)
 			}
-			if !exists || size != tt.want {
-				t.Fatalf("JobLogInfo = %v, %d; want true, %d", exists, size, tt.want)
+			if size != tt.want {
+				t.Fatalf("JobLogSize = %d, want %d", size, tt.want)
 			}
 		})
+	}
+}
+
+// deniedEmbeddedAPI embeds the official adapter and overrides only JobLogExists.
+type deniedEmbeddedAPI struct {
+	*BuildkiteAPIClient
+}
+
+func (a *deniedEmbeddedAPI) JobLogExists(ctx context.Context, org, pipeline, build, job string) (bool, error) {
+	return false, nil
+}
+
+func TestClient_EmbeddedJobLogExistsOverrideControlsAccess(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/log") && r.Method == http.MethodHead:
+			w.Header().Set("Content-Length", "10")
+		case strings.HasSuffix(r.URL.Path, "/log"):
+			_, _ = w.Write([]byte("secret log\n"))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"job","state":"passed"}`))
+		}
+	}))
+	defer server.Close()
+
+	bkClient, err := buildkite.NewOpts(
+		buildkite.WithBaseURL(server.URL),
+		buildkite.WithTokenAuth("test-token"),
+	)
+	if err != nil {
+		t.Fatalf("NewOpts: %v", err)
+	}
+	api := &deniedEmbeddedAPI{BuildkiteAPIClient: NewBuildkiteAPIExistingClient(bkClient)}
+	client, err := NewClientWithAPI(t.Context(), api, "file://"+t.TempDir())
+	if err != nil {
+		t.Fatalf("NewClientWithAPI: %v", err)
+	}
+	defer client.Close()
+
+	_, err = client.NewReader(t.Context(), "org", "pipeline", "123", "job", time.Minute, false)
+	if !errors.Is(err, ErrJobLogUnavailable) {
+		t.Fatalf("NewReader error = %v, want ErrJobLogUnavailable", err)
 	}
 }
 

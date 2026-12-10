@@ -291,8 +291,8 @@ type sizedCustomOrgScopedAPI struct {
 	size int64
 }
 
-func (a *sizedCustomOrgScopedAPI) JobLogInfo(ctx context.Context, org, pipeline, build, job string) (bool, int64, error) {
-	return true, a.size, nil
+func (a *sizedCustomOrgScopedAPI) JobLogSize(ctx context.Context, org, pipeline, build, job string) (int64, error) {
+	return a.size, nil
 }
 
 func (a *sizedCustomOrgScopedAPI) GetJobLogByOrg(ctx context.Context, org, jobID string) (io.ReadCloser, error) {

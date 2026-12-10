@@ -127,22 +127,21 @@ Adding `JobLogExists` is an intentional source-breaking change for custom API
 implementations during the library's `0.x` development. The official adapter
 uses `JobLogExists` from `github.com/buildkite/go-buildkite/v5` v5.6.0 or later.
 
-A custom API can also implement the optional `JobLogInfoProvider` interface:
+A custom API can also implement the optional `JobLogSizeProvider` interface:
 
 ```go
-type JobLogInfoProvider interface {
-    JobLogInfo(ctx context.Context, org, pipeline, build, job string) (exists bool, size int64, err error)
+type JobLogSizeProvider interface {
+    JobLogSize(ctx context.Context, org, pipeline, build, job string) (int64, error)
 }
 ```
 
-When it does, the client calls `JobLogInfo` instead of `JobLogExists` for the
-access check. `JobLogInfo` makes the same check and also returns the log size
-in bytes, or `-1` when the size is unknown. A log whose reported size exceeds
-the client's maximum log size fails with `ErrLogTooLarge` before it is
-downloaded. When the size is unknown, the client enforces the limit while
-streaming the log, as it does for APIs without `JobLogInfo`. The official
-adapter implements `JobLogInfo` using the `Content-Length` of the same HEAD
-request.
+When it does, the client calls `JobLogSize` before downloading a log, after the
+`JobLogExists` access check, and a log whose reported size exceeds the client's
+maximum log size fails with `ErrLogTooLarge` without being downloaded.
+`JobLogSize` returns `-1` when the size is unknown; the client then enforces
+the limit while streaming the log, as it does for APIs without `JobLogSize`.
+`JobLogExists` remains the only access check. The official adapter implements
+`JobLogSize` with a HEAD request to the log and its `Content-Length`.
 
 For detailed documentation, see [docs/client-api.md](docs/client-api.md). For a complete working example, see [examples/high-level-client/](examples/high-level-client/).
 
@@ -878,7 +877,7 @@ flowchart TD
 - **Running Jobs Within TTL**: Call `GetJobStatus` to detect a terminal transition immediately; otherwise use the cached log.
 - **Running Jobs After TTL**: Refresh the log and persist its latest terminal state. Concurrent refreshes are coalesced.
 - **Force Refresh**: Override cached content after the caller passes the same authorization check
-- **Size Limit**: When the access check reports the log size, a log over the client's maximum log size fails with `ErrLogTooLarge` before the job status lookup and download. Otherwise the limit is enforced while streaming the log.
+- **Size Limit**: Before a download, an API that implements `JobLogSize` reports the log size, and a log over the client's maximum log size fails with `ErrLogTooLarge` before the job status lookup and download. Otherwise the limit is enforced while streaming the log.
 
 ### Benefits of Parquet Format
 

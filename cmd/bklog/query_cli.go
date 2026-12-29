@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -489,9 +490,36 @@ func streamByGroup(ctx context.Context, reader *buildkitelogs.ParquetReader, con
 	return formatStreamingEntriesResult(entries, totalEntries, matchedEntries, queryTime, config)
 }
 
-func writeJSONLines[T any](entries []T, writer io.Writer) error {
+func stripEntryANSI(entry *buildkitelogs.ParquetLogEntry) {
+	// Unlike text output, JSON must preserve the original whitespace.
+	entry.Content = buildkitelogs.StripANSI(entry.Content)
+	entry.Group = buildkitelogs.StripANSI(entry.Group)
+}
+
+func stripContextANSI(entries []buildkitelogs.ParquetLogEntry) []buildkitelogs.ParquetLogEntry {
+	// A copy of a search result still shares its context slices with the caller.
+	entries = slices.Clone(entries)
+	for i := range entries {
+		stripEntryANSI(&entries[i])
+	}
+	return entries
+}
+
+func writeJSONLines[T any](entries []T, writer io.Writer, stripANSI bool) error {
 	encoder := json.NewEncoder(writer)
 	for _, entry := range entries {
+		if stripANSI {
+			switch v := any(&entry).(type) {
+			case *buildkitelogs.ParquetLogEntry:
+				stripEntryANSI(v)
+			case *buildkitelogs.SearchResult:
+				stripEntryANSI(&v.Match)
+				v.BeforeContext = stripContextANSI(v.BeforeContext)
+				v.AfterContext = stripContextANSI(v.AfterContext)
+			case *buildkitelogs.GroupInfo:
+				v.Name = buildkitelogs.StripANSI(v.Name)
+			}
+		}
 		if err := encoder.Encode(entry); err != nil {
 			return err
 		}
@@ -502,7 +530,7 @@ func writeJSONLines[T any](entries []T, writer io.Writer) error {
 // formatStreamingGroupsResult formats groups output from streaming query
 func formatStreamingGroupsResult(ctx context.Context, groups []buildkitelogs.GroupInfo, totalEntries int, queryTime float64, config *QueryConfig) error {
 	if config.Format == "json" {
-		return writeJSONLines(groups, io.Writer(os.Stdout))
+		return writeJSONLines(groups, os.Stdout, config.StripANSI)
 	}
 
 	// Text format
@@ -539,7 +567,7 @@ func formatStreamingGroupsResult(ctx context.Context, groups []buildkitelogs.Gro
 // formatSearchResultsLibrary formats search results with context lines using library types
 func formatSearchResultsLibrary(results []buildkitelogs.SearchResult, matchesFound int, queryTime float64, config *QueryConfig) error {
 	if config.Format == "json" {
-		return writeJSONLines(results, os.Stdout)
+		return writeJSONLines(results, os.Stdout, config.StripANSI)
 	}
 
 	// Output search results using consistent formatting
@@ -571,7 +599,7 @@ func formatSearchResultsLibrary(results []buildkitelogs.SearchResult, matchesFou
 // formatStreamingEntriesResult formats entries output from streaming query
 func formatStreamingEntriesResult(entries []buildkitelogs.ParquetLogEntry, totalEntries, matchedEntries int, queryTime float64, config *QueryConfig) error {
 	if config.Format == "json" {
-		return writeJSONLines(entries, os.Stdout)
+		return writeJSONLines(entries, os.Stdout, config.StripANSI)
 	}
 
 	// Output entries using consistent formatting
@@ -611,7 +639,7 @@ func showFileInfo(reader *buildkitelogs.ParquetReader, config *QueryConfig) erro
 	}
 
 	if config.Format == "json" {
-		return writeJSONLines([]*buildkitelogs.ParquetFileInfo{info}, os.Stdout)
+		return writeJSONLines([]*buildkitelogs.ParquetFileInfo{info}, os.Stdout, false)
 	}
 
 	// Text format
@@ -693,7 +721,7 @@ func seekToRow(ctx context.Context, reader *buildkitelogs.ParquetReader, config 
 // formatTailResult formats tail command output
 func formatTailResult(entries []buildkitelogs.ParquetLogEntry, totalRows, entriesRead int64, queryTime float64, config *QueryConfig) error {
 	if config.Format == "json" {
-		return writeJSONLines(entries, os.Stdout)
+		return writeJSONLines(entries, os.Stdout, config.StripANSI)
 	}
 
 	// Output entries using consistent formatting
@@ -716,7 +744,7 @@ func formatTailResult(entries []buildkitelogs.ParquetLogEntry, totalRows, entrie
 // formatSeekResult formats seek command output
 func formatSeekResult(entries []buildkitelogs.ParquetLogEntry, startRow, entriesRead int64, queryTime float64, config *QueryConfig) error {
 	if config.Format == "json" {
-		return writeJSONLines(entries, os.Stdout)
+		return writeJSONLines(entries, os.Stdout, config.StripANSI)
 	}
 
 	// Output entries using consistent formatting
@@ -767,7 +795,7 @@ func streamDump(ctx context.Context, reader *buildkitelogs.ParquetReader, config
 // formatDumpResult formats dump command output
 func formatDumpResult(entries []buildkitelogs.ParquetLogEntry, totalEntries int, queryTime float64, config *QueryConfig) error {
 	if config.Format == "json" {
-		return writeJSONLines(entries, os.Stdout)
+		return writeJSONLines(entries, os.Stdout, config.StripANSI)
 	}
 
 	// Output entries using consistent formatting

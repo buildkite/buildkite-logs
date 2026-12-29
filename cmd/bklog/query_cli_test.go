@@ -1,11 +1,59 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
 	buildkitelogs "github.com/buildkite/buildkite-logs"
 )
+
+func TestWriteJSONLinesStripANSI(t *testing.T) {
+	entry := buildkitelogs.ParquetLogEntry{
+		RowNumber: 4, Timestamp: 1763676757181, Flags: 1,
+		Content: "  \x1b[31merror\x1b[0m\t", Group: "--- \x1b[32mbuild\x1b[0m\r",
+	}
+	clean := entry
+	clean.Content = "  error\t"
+	clean.Group = "--- build\r"
+	entries := []buildkitelogs.ParquetLogEntry{entry}
+
+	checkJSONLine(t, entries, true, clean)
+	checkJSONLine(t, entries, false, entry)
+	checkJSONLine(t, []buildkitelogs.GroupInfo{{Name: entry.Group}}, true,
+		buildkitelogs.GroupInfo{Name: clean.Group})
+
+	result := buildkitelogs.SearchResult{
+		Match: entry, BeforeContext: []buildkitelogs.ParquetLogEntry{entry},
+		AfterContext: []buildkitelogs.ParquetLogEntry{entry},
+	}
+	results := []buildkitelogs.SearchResult{result}
+	checkJSONLine(t, results, true, buildkitelogs.SearchResult{
+		Match: clean, BeforeContext: []buildkitelogs.ParquetLogEntry{clean},
+		AfterContext: []buildkitelogs.ParquetLogEntry{clean},
+	})
+	if result.BeforeContext[0] != entry || result.AfterContext[0] != entry {
+		t.Fatal("JSON output modified the search context")
+	}
+	checkJSONLine(t, results, false, result)
+}
+
+func checkJSONLine[T any](t *testing.T, entries []T, stripANSI bool, want T) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := writeJSONLines(entries, &buf, stripANSI); err != nil {
+		t.Fatal(err)
+	}
+	var got T
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("stripANSI=%t: got %#v, want %#v", stripANSI, got, want)
+	}
+}
 
 func TestQueryConfigStripANSI(t *testing.T) {
 	// Test that QueryConfig includes the StripANSI field
